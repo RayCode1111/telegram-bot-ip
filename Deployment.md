@@ -107,6 +107,36 @@ To deploy an update:
        git pull
        sudo docker compose up -d --build
 
+### Updating from your local computer
+
+Use this workflow whenever you change the bot code or deployment files locally. The GitHub repository is the source of code for the Lightsail server; the server pulls a pushed commit and rebuilds its containers.
+
+1. Make and review your changes in your local checkout. Keep `.env`, the `data/` directory, and `aws_lightsail/` local; they contain secrets, runtime data, or your private SSH key and must not be committed.
+2. From the local repository, stage and commit the intended code and documentation changes, then push them to `master`:
+
+       git status
+       git add <files-you-changed>
+       git diff --cached
+       git commit -m "Describe the change"
+       git push origin master
+
+   Do not use `git add .` unless you have reviewed `git status` and confirmed no secret or runtime files are staged.
+
+3. Connect to Lightsail, pull the new commit, and rebuild/restart the services:
+
+       ssh -i aws_lightsail/LightsailDefaultKey-ap-southeast-1.pem ubuntu@47.130.218.211
+       cd ~/apps/zlib-telegram-bot
+       git pull --ff-only origin master
+       sudo docker compose up -d --build
+       sudo docker compose ps
+       sudo docker compose logs --tail=100 bot caddy
+
+   `--ff-only` stops if the server has local code changes instead of creating an unexpected merge. Compose reuses the existing `.env`, SQLite data, and Caddy certificate volumes while replacing containers as needed.
+
+4. Send `/start` to the Telegram bot and try a search to confirm the update works. Follow logs with `sudo docker compose logs -f bot caddy` if you need to diagnose a problem.
+
+To change server-only settings or credentials, edit `~/apps/zlib-telegram-bot/.env` directly over SSH and run `sudo docker compose up -d`. Never commit or paste `.env` into chat. Code updates do not overwrite this server file.
+
 Useful operations:
 
        sudo docker compose logs -f bot
