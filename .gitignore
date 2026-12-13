@@ -2,6 +2,7 @@
 .env
 data/
 exports/
+aws_lightsail/
 *.sqlite3
 *.sqlite3-*
 *.sqlite3.key

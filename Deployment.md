@@ -32,7 +32,7 @@ This setup uses one Lightsail Linux VM, Docker Compose, and Caddy for HTTPS. SQL
 
 ### 1. Create the Lightsail instance
 
-1. In Lightsail, create a Linux/Unix Ubuntu 24.04 instance. The 2 GB plan is recommended for this bot.
+1. In Lightsail, create a Linux/Unix Ubuntu 24.04 instance. The $7/month 1 GB plan is a reasonable starting size for the bot and Caddy; move to 2 GB if memory pressure or container restarts occur.
 2. Attach a static IPv4 address and record it.
 3. Register a domain or use a domain you already control. Create an A record for a hostname such as bot.example.com that points to the static IP.
 4. In the Lightsail firewall, allow SSH (TCP 22) only from your own IP, and allow HTTP (TCP 80) and HTTPS (TCP 443). Do not open port 8080.
