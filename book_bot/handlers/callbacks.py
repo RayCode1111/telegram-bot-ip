@@ -10,6 +10,7 @@ from telegram import InputMediaPhoto
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
 
+from book_bot import config
 from book_bot import localization
 from book_bot.handlers.common import language, maintenance_reply, metric
 from book_bot.handlers.commands import set_user_command_menu
@@ -135,8 +136,24 @@ async def _select_book(update, context, query, lang: str, action: str, search_id
         await query.answer(localization.text(lang, "pdf_only"), show_alert=True)
         return
 
+    store = context.application.bot_data["store"]
+    try:
+        reservation_id = store.reserve_pdf_download(user.id)
+    except Exception:
+        logger.exception("Could not reserve the user's PDF download allowance")
+        await query.answer(localization.text(lang, "download_limit_unavailable"), show_alert=True)
+        return
+    if reservation_id is None:
+        await query.answer(
+            localization.text(lang, "download_limit", maximum=config.USER_DOWNLOADS_PER_24_HOURS),
+            show_alert=True,
+        )
+        metric(context, "pdf_delivery", lang, "user_limit")
+        return
+
     coordinator = context.application.bot_data["coordinator"]
     if not coordinator.admit_download():
+        store.release_pdf_download(reservation_id)
         await query.answer(localization.text(lang, "service_busy"), show_alert=True)
         metric(context, "pdf_delivery", lang, "service_busy")
         return
@@ -150,6 +167,7 @@ async def _select_book(update, context, query, lang: str, action: str, search_id
     semaphore: asyncio.Semaphore = context.application.bot_data["download_semaphore"]
     started_at = time.monotonic()
     acquired = False
+    delivery_succeeded = False
     try:
         await query.answer()
         try:
@@ -180,6 +198,8 @@ async def _select_book(update, context, query, lang: str, action: str, search_id
                     filename=filename,
                     caption=caption,
                 )
+            delivery_succeeded = True
+            store.complete_pdf_download(reservation_id)
         finally:
             temp_dir.cleanup()
 
@@ -219,6 +239,11 @@ async def _select_book(update, context, query, lang: str, action: str, search_id
     finally:
         if acquired:
             semaphore.release()
+        if not delivery_succeeded:
+            try:
+                store.release_pdf_download(reservation_id)
+            except Exception:
+                logger.exception("Could not release the user's PDF download reservation")
         context.user_data["download_busy"] = False
 
 

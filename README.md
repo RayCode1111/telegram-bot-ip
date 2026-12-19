@@ -13,11 +13,11 @@ The repository includes its own small EAPI provider client. Python package depen
 
 ## Search and download behavior
 
-One search per user runs at a time. Duplicate searches get a busy response. Update handling is concurrent across users, while search and download work has per-user and global rate limits. Webhook queue size, provider timeouts, query length, and concurrency are configurable through .env.
+One search per user runs at a time. Duplicate searches get a busy response. Each account can receive up to four successful PDF deliveries in a rolling 24-hour period. Update handling is concurrent across users, while search and download work also has global rate limits. Webhook queue size, provider timeouts, query length, and concurrency are configurable through .env; set `BOT_USER_DOWNLOADS_PER_24_HOURS` to change the per-account download cap.
 
 Search results are ranked and deduplicated using normalized title and author values. The bot stores the selected result in the user's session and sends a PDF after validating the downloaded file. Temporary downloads are removed after delivery or failure.
 
-The bot menu has /start, /search, /language, and /support.
+The bot menu has /start, /search, /language, and /support. Telegram controls the user count shown under a bot's name in search; the bot cannot set that number through the Bot API.
 
 ## Local setup
 
@@ -43,7 +43,7 @@ Use one Lightsail instance with a stable public IP, a domain A record, and inbou
 
 ## Data, transcripts, and retention
 
-The SQLite database is created at data/bot_analytics.sqlite3 by default. It stores transcripts, user preferences, and operational metrics. Messages and bot replies are stored as text; media binaries are not copied. High-confidence API tokens and password-style key/value strings are redacted. Users and conversations are represented by keyed pseudonymous identifiers; usernames and numeric IDs are not stored.
+The SQLite database is created at data/bot_analytics.sqlite3 by default. It stores transcripts, user preferences, a registry of distinct accounts that have interacted with the bot, PDF delivery allowance records, and operational metrics. User counts are internal and represent distinct accounts seen by the bot; Telegram's profile/search count is managed by Telegram. Messages and bot replies are stored as text; media binaries are not copied. High-confidence API tokens and password-style key/value strings are redacted. Users and conversations are represented by keyed pseudonymous identifiers; usernames and numeric IDs are not stored.
 
 SQLite is not encrypted at rest. Protect access to the VM and back up its data directory. Transcript entries are pruned after 90 days and metrics after 365 days by default. Set BOT_TRANSCRIPT_RETENTION_DAYS or BOT_METRIC_RETENTION_DAYS to change those periods. Operational metrics do not include search titles or message text.
 

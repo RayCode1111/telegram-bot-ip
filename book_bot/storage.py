@@ -55,6 +55,10 @@ class Store:
             with closing(self._connect()) as connection, connection:
                 connection.execute("DELETE FROM messages WHERE created_at < ?", (transcript_cutoff,))
                 connection.execute("DELETE FROM metrics WHERE created_at < ?", (metric_cutoff,))
+                download_cutoff = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(
+                    timespec="seconds"
+                )
+                connection.execute("DELETE FROM pdf_downloads WHERE created_at < ?", (download_cutoff,))
             self._last_prune = now
         except sqlite3.Error:
             # Retention maintenance must not prevent the bot from serving updates.
@@ -112,6 +116,23 @@ class Store:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS users (
+                    user_key TEXT PRIMARY KEY,
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen_at);
+
+                CREATE TABLE IF NOT EXISTS pdf_downloads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_key TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'success')),
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_pdf_downloads_user_time
+                    ON pdf_downloads(user_key, created_at);
+
                 CREATE TABLE IF NOT EXISTS metrics (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     event TEXT NOT NULL,
@@ -123,6 +144,11 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_metrics_time ON metrics(created_at);
                 """
+            )
+            # Preserve a useful count when upgrading databases that already contain transcripts.
+            connection.execute(
+                """INSERT OR IGNORE INTO users(user_key, first_seen_at, last_seen_at)
+                SELECT user_key, MIN(created_at), MAX(created_at) FROM messages GROUP BY user_key"""
             )
         try:
             self.path.chmod(0o600)
@@ -151,6 +177,14 @@ class Store:
     ) -> None:
         self._prune_expired()
         with closing(self._connect()) as connection, connection:
+            now = utc_now()
+            user_key = self.user_key(user_id)
+            connection.execute(
+                """INSERT INTO users(user_key, first_seen_at, last_seen_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_key) DO UPDATE SET last_seen_at=excluded.last_seen_at""",
+                (user_key, now, now),
+            )
             connection.execute(
                 """INSERT OR IGNORE INTO messages
                 (update_id, conversation_key, user_key, role, message_type, content, language, created_at)
@@ -158,13 +192,56 @@ class Store:
                 (
                     update_id,
                     self.conversation_key(user_id, chat_id),
-                    self.user_key(user_id),
+                    user_key,
                     role,
                     message_type,
                     content,
                     language,
-                    utc_now(),
+                    now,
                 ),
+            )
+
+    def user_count(self) -> int:
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT COUNT(*) AS total FROM users").fetchone()
+        return int(row["total"])
+
+    def reserve_pdf_download(self, user_id: int) -> int | None:
+        """Reserve one of the user's rolling 24-hour download slots, if available."""
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat(timespec="seconds")
+        cutoff = (now - timedelta(hours=24)).isoformat(timespec="seconds")
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            user_key = self.user_key(user_id)
+            count = connection.execute(
+                """SELECT COUNT(*) AS total FROM pdf_downloads
+                WHERE user_key = ? AND created_at >= ?""",
+                (user_key, cutoff),
+            ).fetchone()["total"]
+            if count >= config.USER_DOWNLOADS_PER_24_HOURS:
+                connection.rollback()
+                return None
+            cursor = connection.execute(
+                "INSERT INTO pdf_downloads(user_key, status, created_at) VALUES (?, 'pending', ?)",
+                (user_key, now_text),
+            )
+            connection.commit()
+            return int(cursor.lastrowid)
+
+    def complete_pdf_download(self, reservation_id: int) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                """UPDATE pdf_downloads SET status='success', completed_at=?
+                WHERE id=? AND status='pending'""",
+                (utc_now(), reservation_id),
+            )
+
+    def release_pdf_download(self, reservation_id: int) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "DELETE FROM pdf_downloads WHERE id=? AND status='pending'",
+                (reservation_id,),
             )
 
     def record_metric(
@@ -228,4 +305,20 @@ class NullStore:
 
     @staticmethod
     def set_language(_user_id: int, _language: str) -> None:
+        return None
+
+    @staticmethod
+    def user_count() -> int:
+        return 0
+
+    @staticmethod
+    def reserve_pdf_download(_user_id: int) -> int | None:
+        raise RuntimeError("Persistent storage is required to enforce download limits")
+
+    @staticmethod
+    def complete_pdf_download(_reservation_id: int) -> None:
+        return None
+
+    @staticmethod
+    def release_pdf_download(_reservation_id: int) -> None:
         return None
